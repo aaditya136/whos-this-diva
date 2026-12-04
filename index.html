@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Who's This Diva</title>
+<style>
+  :root { --bg: #0b0d14; }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; touch-action: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 18px; text-align: center;
+    font: 500 12px/1.4 ui-monospace, Menlo, monospace; letter-spacing: .12em;
+    color: rgba(255,255,255,.35); pointer-events: none; transition: opacity 1s;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">TOUCH / MOVE OVER THE PHOTO</div>
+<script>
+(() => {
+  const SRC = 'photo.webp';
+  const RAMP = '.-:=+*1#0%@'; // dark -> bright
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const hint = document.getElementById('hint');
+  let W, H, DPR, cell, cols, rows, ox, oy, parts = [], start = 0;
+  const pointer = { x: -9999, y: -9999, active: false };
+  const img = new Image();
+  img.src = SRC;
+
+  function sample() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    // fit the photo, keep aspect
+    const scale = Math.min(W / img.width, H / img.height) * 0.94;
+    const dw = img.width * scale, dh = img.height * scale;
+    ox = (W - dw) / 2; oy = (H - dh) / 2;
+    cell = Math.max(4, Math.round(Math.min(dw, dh) / 150)); // char size
+    const cw = cell * 0.62;                                   // char width
+    cols = Math.floor(dw / cw); rows = Math.floor(dh / cell);
+
+    const off = document.createElement('canvas');
+    off.width = cols; off.height = rows;
+    const o = off.getContext('2d');
+    o.drawImage(img, 0, 0, cols, rows);
+    const d = o.getImageData(0, 0, cols, rows).data;
+
+    parts = [];
+    const cx = W / 2, cy = H / 2;
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const i = (y * cols + x) * 4;
+        let r = d[i], g = d[i + 1], b = d[i + 2];
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        // boost so it glows like a screen
+        const k = 1.08;
+        r = Math.min(255, r * k + 6); g = Math.min(255, g * k + 4); b = Math.min(255, b * k + 8);
+        const ci = Math.min(RAMP.length - 1, Math.floor(lum * RAMP.length));
+        const tx = ox + x * cw, ty = oy + y * cell;
+        const ang = Math.random() * Math.PI * 2, rad = Math.random() * 40;
+        parts.push({
+          tx, ty,
+          x: cx + Math.cos(ang) * rad, y: cy + Math.sin(ang) * rad,
+          vx: 0, vy: 0,
+          ch: RAMP[ci] === ' ' ? '.' : RAMP[ci],
+          lum, col: `rgb(${r|0},${g|0},${b|0})`,
+          delay: Math.random() * 1400 + Math.hypot(tx - cx, ty - cy) * 1.2,
+          seed: Math.random() * 1000,
+          flick: Math.random() < 0.04
+        });
+      }
+    }
+    start = performance.now();
+  }
+
+  function frame(t) {
+    const el = t - start;
+    ctx.fillStyle = 'rgba(11,13,20,0.8)'; // slight trail
+    ctx.fillRect(0, 0, W, H);
+    ctx.font = `600 ${cell}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.textBaseline = 'top';
+
+    // exposure: starts blown-out, settles to natural
+    const settle = Math.min(1, Math.max(0, (el - 2200) / 2500));
+    const glow = 1 - settle;
+
+    const R = Math.max(60, cell * 11);
+    for (let n = 0; n < parts.length; n++) {
+      const p = parts[n];
+      if (el < p.delay * 0.6) {
+        // waiting in the seed cloud, small jitter
+        p.x += (Math.random() - 0.5) * 0.6; p.y += (Math.random() - 0.5) * 0.6;
+        if (Math.random() > 0.015) continue;
+      } else {
+        // gentle hair-like sway on the target
+        const sway = Math.sin(t * 0.0012 + p.ty * 0.015) * 0.5;
+        let ax = (p.tx + sway - p.x) * 0.06, ay = (p.ty - p.y) * 0.06;
+        if (pointer.active) {
+          const dx = p.x - pointer.x, dy = p.y - pointer.y, dist = Math.hypot(dx, dy);
+          if (dist < R && dist > 0.01) {
+            const f = (1 - dist / R) * 11;
+            ax += (dx / dist) * f; ay += (dy / dist) * f;
+          }
+        }
+        p.vx = (p.vx + ax) * 0.78; p.vy = (p.vy + ay) * 0.78;
+        p.x += p.vx; p.y += p.vy;
+      }
+      let ch = p.ch;
+      if (p.flick && Math.random() < 0.08) ch = Math.random() < 0.5 ? '0' : '1';
+      const speed = Math.abs(p.vx) + Math.abs(p.vy);
+      const far = Math.abs(p.tx - p.x) + Math.abs(p.ty - p.y);
+      const moving = speed > 2.5;
+      ctx.globalAlpha = 0.7 + p.lum * 0.3;
+      ctx.fillStyle = (glow > 0 && p.lum > 0.35) || moving
+        ? mix(p.col, glow * 0.8 + (moving ? 0.5 : 0))
+        : p.col;
+      if (far > cell * 1.5 || speed > 4) {
+        // flying = glowing pixel particle
+        const s = Math.max(1.5, cell * 0.4);
+        ctx.fillRect(p.x, p.y, s, s);
+      } else {
+        // soft coloured pixel behind each glyph so the face reads clearly
+        ctx.globalAlpha = 0.62;
+        ctx.fillRect(p.x, p.y + cell * 0.15, cell * 0.62, cell * 0.7);
+        ctx.globalAlpha = 0.95;
+        ctx.fillText(ch, p.x, p.y);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // faint scanlines
+    ctx.fillStyle = 'rgba(0,0,0,0.12)';
+    for (let y = 0; y < H; y += 3) ctx.fillRect(0, y, W, 1);
+
+    requestAnimationFrame(frame);
+  }
+
+  const cache = new Map();
+  function mix(col, amt) {
+    amt = Math.min(1, amt);
+    const key = col + (amt * 10 | 0);
+    if (cache.has(key)) return cache.get(key);
+    const [r, g, b] = col.match(/\d+/g).map(Number);
+    const a = (amt * 10 | 0) / 10;
+    const out = `rgb(${r + (255 - r) * a | 0},${g + (235 - g) * a | 0},${b + (190 - b) * a | 0})`;
+    cache.set(key, out); return out;
+  }
+
+  function setPointer(e) {
+    const pt = e.touches ? e.touches[0] : e;
+    pointer.x = pt.clientX; pointer.y = pt.clientY; pointer.active = true;
+    hint.style.opacity = 0;
+  }
+  addEventListener('mousemove', setPointer);
+  addEventListener('touchstart', setPointer, { passive: true });
+  addEventListener('touchmove', setPointer, { passive: true });
+  addEventListener('mouseleave', () => pointer.active = false);
+  addEventListener('touchend', () => pointer.active = false);
+  addEventListener('dblclick', sample);   // replay the build-up
+  let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(sample, 200); });
+
+  img.onload = () => { sample(); requestAnimationFrame(frame); };
+})();
+</script>
+</body>
+</html>
